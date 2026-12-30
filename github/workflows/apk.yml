@@ -1,0 +1,71 @@
+name: Build ZED AR APK
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "Game address, for example https://name.github.io/"
+        required: true
+      version:
+        description: "Version number (raise it for every update)"
+        default: "1"
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      SITE_URL: ${{ inputs.url }}
+      VERSION: ${{ inputs.version }}
+      KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+      KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.7" }
+      - name: Create the Android project
+        run: |
+          mkdir -p app/src/main/res/drawable-nodpi
+          echo "$KS_B64" | base64 -d > app/key.p12
+          curl -fsSL "${SITE_URL%/}/icon-512.png" -o app/src/main/res/drawable-nodpi/icon.png
+          echo 'android.useAndroidX=true' > gradle.properties
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          def url = System.getenv('SITE_URL').trim()
+          def host = new URI(url).host
+          android {
+            namespace 'ir.zed.ar'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'ir.zed.ar'
+              minSdk 23
+              targetSdk 34
+              versionCode System.getenv('VERSION').toInteger()
+              versionName System.getenv('VERSION')
+              manifestPlaceholders = [url: url, host: host]
+              resValue 'string', 'asset_statements', '[{\\"relation\\":[\\"delegate_permission/common.handle_all_urls\\"],\\"target\\":{\\"namespace\\":\\"web\\",\\"site\\":\\"https://' + host + '\\"}}]'
+            }
+            signingConfigs { release { storeFile file('key.p12'); storeType 'pkcs12'; storePassword System.getenv('KS_PASS'); keyAlias 'zed'; keyPassword System.getenv('KS_PASS') } }
+            buildTypes { release { signingConfig signingConfigs.release } }
+          }
+          dependencies { implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0' }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="ZED AR" android:icon="@drawable/icon">
+              <meta-data android:name="asset_statements" android:resource="@string/asset_statements"/>
+              <activity android:name="com.google.androidbrowserhelper.trusted.LauncherActivity" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+                <meta-data android:name="android.support.customtabs.trusted.DEFAULT_URL" android:value="${url}"/>
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+                <intent-filter android:autoVerify="true"><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="https" android:host="${host}"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+      - run: gradle :app:assembleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: { name: ZED-AR-apk, path: app/build/outputs/apk/release/*.apk }
